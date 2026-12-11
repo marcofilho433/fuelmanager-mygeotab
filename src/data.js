@@ -1,6 +1,8 @@
 const DAY = 24 * 60 * 60 * 1000;
 const STATUS_LIMIT = 5000;
-const STATUS_MARGIN = 2 * 60 * 1000;
+const STATUS_MARGIN = 15 * 60 * 1000;
+const FUEL_LEVEL_DIAGNOSTIC = 'DiagnosticFuelLevelId';
+const FUEL_LEVEL_MATCH_TOLERANCE = 12 * 60 * 1000;
 const ENERGY_OUT_DIAGNOSTIC = 'DiagnosticElectricEnergyOutId';
 const ENERGY_IN_DIAGNOSTIC = 'DiagnosticElectricEnergyInId';
 
@@ -13,6 +15,46 @@ export function localMonthWindow(now = new Date()) {
 function deviceIdOf(row) { return typeof row?.device === 'string' ? row.device : row?.device?.id; }
 
 function statusKey(deviceId, diagnosticId) { return `${deviceId}|${diagnosticId}`; }
+
+function normalizeText(value) {
+  return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+}
+
+function tankCapacityForDevice(device) {
+  const model = normalizeText(`${device?.name || ''} ${device?.comment || ''}`);
+  if (model.includes('ATTO 2')) return 45;
+  if (model.includes('TANG') || model.includes('SONG PLUS')) return 57;
+  return null;
+}
+
+function closestMeasurement(rows, targetTime, tolerance) {
+  let nearest = null;
+  let nearestDelta = Infinity;
+  let ambiguous = false;
+  for (const row of rows || []) {
+    const time = Date.parse(row?.dateTime);
+    if (!Number.isFinite(time) || !Number.isFinite(row?.data)) continue;
+    const delta = Math.abs(time - targetTime);
+    if (delta > tolerance) continue;
+    if (delta < nearestDelta) { nearest = row; nearestDelta = delta; ambiguous = false; }
+    else if (delta === nearestDelta && row.data !== nearest?.data) ambiguous = true;
+  }
+  return ambiguous ? null : nearest;
+}
+
+function estimateFuelFromLevel(statusByKey, deviceId, start, stop, tankCapacity) {
+  if (!tankCapacity || !start || !stop) return null;
+  const series = statusByKey.get(statusKey(deviceId, FUEL_LEVEL_DIAGNOSTIC));
+  if (!series) return null;
+  const first = closestMeasurement(series, Date.parse(start), FUEL_LEVEL_MATCH_TOLERANCE);
+  const last = closestMeasurement(series, Date.parse(stop), FUEL_LEVEL_MATCH_TOLERANCE);
+  if (!first || !last || first.id === last.id || first.dateTime === last.dateTime) return null;
+  if (first.data < 0 || first.data > 100 || last.data < 0 || last.data > 100) return null;
+  const levelDrop = first.data - last.data;
+  // Nível estável fica abaixo da resolução do sensor e não comprova consumo zero.
+  if (!Number.isFinite(levelDrop) || levelDrop <= 0) return null;
+  return levelDrop * tankCapacity / 100;
+}
 
 function measurementAtOrBefore(rows, targetTime) {
   let nearest = null;
@@ -35,7 +77,8 @@ function differenceAtTrip(statusByKey, deviceId, diagnosticId, start, stop) {
   return Number.isFinite(delta) && delta >= 0 ? delta : null;
 }
 
-export function aggregateFuelEfficiency(trips, usages, statusData = []) {
+export function aggregateFuelEfficiency(trips, usages, statusData = [], devices = []) {
+  const devicesById = new Map((devices || []).map((device) => [device.id, device]));
   const tripRows = (trips || []).filter((t) => t?.stop && Number.isFinite(new Date(t.stop).getTime()));
   const usageRows = (usages || []).filter((u) => u?.dateTime && Number.isFinite(new Date(u.dateTime).getTime()));
   const byDevice = new Map();
@@ -64,11 +107,14 @@ export function aggregateFuelEfficiency(trips, usages, statusData = []) {
     if (seenTrip.has(key)) continue;
     seenTrip.add(key);
     const deviceId = trip.device?.id;
+    const device = devicesById.get(deviceId) || trip.device;
     const candidates = (byDevice.get(deviceId) || []).filter((u) => Math.abs(Date.parse(u.dateTime) - Date.parse(trip.stop)) <= 2 * 60 * 1000);
     const nearest = candidates.sort((a, b) => Math.abs(Date.parse(a.dateTime) - Date.parse(trip.stop)) - Math.abs(Date.parse(b.dateTime) - Date.parse(trip.stop)));
     const usage = nearest.length && (nearest.length === 1 || Math.abs(Date.parse(nearest[0].dateTime) - Date.parse(trip.stop)) < Math.abs(Date.parse(nearest[1].dateTime) - Date.parse(trip.stop))) ? nearest[0] : null;
     const km = Number.isFinite(trip.distance) ? trip.distance : null;
-    const liters = Number.isFinite(usage?.totalFuelUsed) ? usage.totalFuelUsed : null;
+    const measuredLiters = Number.isFinite(usage?.totalFuelUsed) ? usage.totalFuelUsed : null;
+    const estimatedLiters = estimateFuelFromLevel(statusByKey, deviceId, trip.start, trip.stop, tankCapacityForDevice(device));
+    const liters = measuredLiters ?? estimatedLiters;
     const idlingLiters = Number.isFinite(usage?.totalIdlingFuelUsedL) ? usage.totalIdlingFuelUsedL : null;
     const totalEnergyKwh = Number.isFinite(usage?.totalEnergyUsedKwh) ? usage.totalEnergyUsedKwh : null;
     const idlingEnergyKwh = Number.isFinite(usage?.totalIdlingEnergyUsedKwh) ? usage.totalIdlingEnergyUsedKwh : null;
@@ -78,7 +124,7 @@ export function aggregateFuelEfficiency(trips, usages, statusData = []) {
       ? (idlingEnergyKwh === null ? totalEnergyKwh : Math.max(0, totalEnergyKwh - idlingEnergyKwh))
       : measuredEnergyOut;
     const energyInKwh = measuredEnergyIn;
-    const hasMeasurement = Boolean(usage) || drivingEnergyKwh !== null || energyInKwh !== null;
+    const hasMeasurement = Boolean(usage) || liters !== null || drivingEnergyKwh !== null || energyInKwh !== null;
     if (hasMeasurement) paired += 1;
     rows.push({
       id: key,
@@ -90,6 +136,7 @@ export function aggregateFuelEfficiency(trips, usages, statusData = []) {
       stop: trip.stop || null,
       km,
       fuelLiters: liters,
+      fuelIsEstimated: measuredLiters === null && estimatedLiters !== null,
       idlingLiters,
       energyKwh: drivingEnergyKwh,
       energyRecoveredKwh: energyInKwh,
@@ -158,7 +205,8 @@ async function getStatusData(api, deviceId, diagnosticId, fromUtc, toUtc, depth 
 async function getStatusDataLimited(api, deviceIds, fromUtc, toUtc) {
   const jobs = deviceIds.flatMap((deviceId) => [
     [deviceId, ENERGY_OUT_DIAGNOSTIC],
-    [deviceId, ENERGY_IN_DIAGNOSTIC]
+    [deviceId, ENERGY_IN_DIAGNOSTIC],
+    [deviceId, FUEL_LEVEL_DIAGNOSTIC]
   ]);
   const marginFrom = new Date(Date.parse(fromUtc) - STATUS_MARGIN).toISOString();
   const marginTo = new Date(Date.parse(toUtc) + STATUS_MARGIN).toISOString();
@@ -187,6 +235,9 @@ export async function loadFuelData(api, window) {
     throw new Error('A API retornou resultado incompleto; os totais foram descartados.');
   }
   const deviceIds = [...new Set(result[0].map(deviceIdOf).filter(Boolean))];
-  const statusData = await getStatusDataLimited(api, deviceIds, window.fromUtc, window.toUtc);
-  return aggregateFuelEfficiency(result[0], result[1], statusData);
+  const [statusData, devices] = await Promise.all([
+    getStatusDataLimited(api, deviceIds, window.fromUtc, window.toUtc),
+    apiGet(api, 'Device', { deviceIds }, deviceIds.length || STATUS_LIMIT)
+  ]);
+  return aggregateFuelEfficiency(result[0], result[1], statusData, devices);
 }

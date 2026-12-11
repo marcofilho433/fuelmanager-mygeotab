@@ -151,7 +151,7 @@ export function App({ api: initialApi, state: initialState, register }) {
     { id: 'vehicle', title: 'Ativo', render: (row) => row.deviceName },
     { id: 'driver', title: 'Motorista', render: (row) => row.driverName },
     { id: 'distance', title: 'Distância (km)', render: (row) => fmt(row.km, 2) },
-    { id: 'fuel', title: 'Combustível (L)', render: (row) => fmt(row.fuelLiters, 2) },
+    { id: 'fuel', title: 'Combustível estimado (L)', render: (row) => fmt(row.fuelLiters, 2) },
     { id: 'electricity', title: 'Energia em condução (kWh)', render: (row) => fmt(row.energyKwh, 2) },
     { id: 'date', title: 'Fim da viagem', render: (row) => row.stop ? new Date(row.stop).toLocaleString('pt-BR') : 'Sem dados' }
   ];
@@ -171,7 +171,7 @@ export function App({ api: initialApi, state: initialState, register }) {
 
   return <main className="fuelmanager-app">
     <header className="fuelmanager-header">
-      <div><h1>Combustível e energia</h1><p className="fuelmanager-period">Período: {periodLabel(dateRange)} <span aria-hidden="true">·</span> Fonte: viagens e consumo por viagem do MyGeotab</p></div>
+      <div><h1>Combustível e energia</h1><p className="fuelmanager-period">Período: {periodLabel(dateRange)} <span aria-hidden="true">·</span> Fonte: viagens e medições do MyGeotab</p></div>
       <Button onClick={() => reload()} disabled={loading}>Atualizar</Button>
     </header>
     <section className="fuelmanager-filters" aria-label="Filtros do relatório">
@@ -186,13 +186,13 @@ export function App({ api: initialApi, state: initialState, register }) {
       <p className="fuelmanager-coverage" role="status">Cobertura de consumo: <strong>{coverageText}</strong>. As viagens sem conciliação não entram nos indicadores de eficiência.</p>
       <SummaryTileBar className="fuelmanager-kpis" aria-label="Indicadores de consumo e energia">
         <SummaryTile title="Distância conciliada" isLoading={loading}>{fmt(distanceKm, 1)} km</SummaryTile>
-        <SummaryTile title="Combustível usado" isLoading={loading}>{fmt(fuelLiters, 1)} L</SummaryTile>
-        <SummaryTile title="Eficiência de combustível" isLoading={loading}>{fmt(kmPerLiter, 2)} km/L</SummaryTile>
-        <SummaryTile title="Consumo específico" isLoading={loading}>{fmt(litersPer100Km, 2)} L/100 km</SummaryTile>
+        <SummaryTile title="Combustível estimado" isLoading={loading}>{fmt(fuelLiters, 1)} L</SummaryTile>
+        <SummaryTile title="Eficiência estimada" isLoading={loading}>{fmt(kmPerLiter, 2)} km/L</SummaryTile>
+        <SummaryTile title="Consumo específico estimado" isLoading={loading}>{fmt(litersPer100Km, 2)} L/100 km</SummaryTile>
         <SummaryTile title="Combustível em marcha lenta" isLoading={loading}>{fmt(measuredTotal('idlingLiters'), 1)} L</SummaryTile>
         <SummaryTile title="Energia usada em condução" isLoading={loading}>{fmt(measuredTotal('energyKwh'), 1)} kWh</SummaryTile>
       </SummaryTileBar>
-      <Card className="fuelmanager-quality" title="Qualidade dos dados" size="M" fullWidth autoHeight scrollableContent={false}><Card.Content>{coverageText}. Energia em recargas não é inferida do consumo em condução. A equivalência km/L-e permanece indisponível enquanto o fator de conversão da fonte não for confirmado.</Card.Content></Card>
+      <Card className="fuelmanager-quality" title="Qualidade dos dados" size="M" fullWidth autoHeight scrollableContent={false}><Card.Content>{coverageText}. Litros estimados pela variação do nível percentual e pela capacidade do tanque informada para cada modelo; nível estável ou leitura distante da viagem não é tratado como consumo zero. Energia em recargas não é inferida do consumo em condução. A equivalência km/L-e permanece indisponível enquanto o fator de conversão da fonte não for confirmado.</Card.Content></Card>
       <section className="fuelmanager-table-section" aria-labelledby="fuelmanager-trips-title"><div className="fuelmanager-section-heading"><h2 id="fuelmanager-trips-title">Desempenho por viagem</h2><span>{filtered.length} {filtered.length === 1 ? 'viagem' : 'viagens'}</span></div><Table isLoading={loading} columns={columns.map(({ id, title, render }) => ({ id, title, columnComponent: { render: (entity) => render(entity) } }))} entities={filtered.map((row) => ({ id: row.id, ...row }))}>{filtered.length === 0 && !loading && <Table.Empty description="Nenhuma viagem real encontrada para os filtros e o período selecionados." />}</Table></section>
     </>}
   </main>;
