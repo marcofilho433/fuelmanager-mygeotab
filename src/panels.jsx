@@ -174,7 +174,9 @@ const OPERATING_COLUMNS = [
   ['energy', 'Energia em condução (kWh)', (row) => fmt(row.energyKwh)]
 ];
 const FREQUENCIES = [
-  { id: 'day', title: 'Diário' }, { id: 'week', title: 'Semanal' }, { id: 'month', title: 'Mensal' }
+  { id: 'day', title: 'Diário', children: 'Diário' },
+  { id: 'week', title: 'Semanal', children: 'Semanal' },
+  { id: 'month', title: 'Mensal', children: 'Mensal' }
 ];
 
 function Operations({ rows, window, frequency, onFrequency, expandedRows, onExpand }) {
@@ -191,7 +193,7 @@ function Operations({ rows, window, frequency, onFrequency, expandedRows, onExpa
   return <>
     <Block title="Evolução no período">
       <Select id="fm-frequency" title="Subperíodo" label="Subperíodo" items={FREQUENCIES}
-        value={frequency} forceSelection onChange={(id) => { if (id) onFrequency(id); }} />
+        value={frequency} forceSelection onChange={onFrequency} />
       {note('Fonte: viagens e medições do MyGeotab. A semana começa na segunda-feira. Os totais respeitam as datas selecionadas.')}
       {periods.some((row) => row.kmPerLiter !== null) && <div className="fuelmanager-chart">
         <Chart type="line" data={{ datasets: [{
