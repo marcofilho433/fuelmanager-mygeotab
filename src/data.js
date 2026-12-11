@@ -16,6 +16,14 @@ function deviceIdOf(row) { return typeof row?.device === 'string' ? row.device :
 
 function statusKey(deviceId, diagnosticId) { return `${deviceId}|${diagnosticId}`; }
 
+function durationSeconds(value) {
+  if (typeof value !== 'string') return null;
+  const match = /^(?:(\d+)\.)?(\d{2}):([0-5]\d):([0-5]\d)(?:\.(\d+))?$/.exec(value);
+  if (!match) return null;
+  const [, days = '0', hours, minutes, seconds, fraction = '0'] = match;
+  return Number(days) * 86400 + Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds) + Number(`0.${fraction}`);
+}
+
 function normalizeText(value) {
   return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
 }
@@ -138,6 +146,7 @@ export function aggregateFuelEfficiency(trips, usages, statusData = [], devices 
       fuelLiters: liters,
       fuelIsEstimated: measuredLiters === null && estimatedLiters !== null,
       idlingLiters,
+      idlingSeconds: durationSeconds(trip.idlingDuration),
       energyKwh: drivingEnergyKwh,
       energyRecoveredKwh: energyInKwh,
       totalEnergyKwh,

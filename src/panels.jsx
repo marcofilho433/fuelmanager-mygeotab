@@ -25,6 +25,11 @@ const money = (value, currency = 'BRL') => Number.isFinite(value) && /^[A-Z]{3}$
   ? new Intl.NumberFormat('pt-BR', { style: 'currency', currency }).format(value)
   : 'Sem dados';
 const date = (value) => new Date(value).toLocaleString('pt-BR');
+const duration = (seconds) => {
+  if (!Number.isFinite(seconds)) return 'Sem dados';
+  const rounded = Math.round(seconds);
+  return `${Math.floor(rounded / 3600)} h ${Math.floor(rounded / 60) % 60} min ${rounded % 60} s`;
+};
 
 function readPrices(key) {
   try {
@@ -191,6 +196,17 @@ function Operations({ rows, window, frequency, onFrequency, expandedRows, onExpa
     .sort((a, b) => (b.km ?? -1) - (a.km ?? -1));
 
   return <>
+    <Block title="Desempenho por veículo e viagem">
+      {note(`${vehicles.length} veículos · ${rows.length} viagens. Use a seta ao lado do ativo para abrir as viagens.`)}
+      <ReportTable rows={vehicles} expandedRows={expandedRows} onExpand={onExpand} columns={[
+        ['vehicle', 'Ativo', (row) => row.deviceName],
+        ['driver', 'Motorista / resumo', (row) => row.driverName],
+        ['distance', 'Distância (km)', (row) => fmt(row.km)],
+        ['fuel', 'Combustível (L)', (row) => fmt(row.fuelLiters)],
+        ['energy', 'Energia em condução (kWh)', (row) => fmt(row.energyKwh)],
+        ['stop', 'Fim da viagem / total', (row) => row.children ? `${row.count} ${row.count === 1 ? 'viagem' : 'viagens'}` : date(row.stop)]
+      ]} />
+    </Block>
     <Block title="Evolução no período">
       <Select id="fm-frequency" title="Subperíodo" label="Subperíodo" items={FREQUENCIES}
         value={frequency} forceSelection onChange={onFrequency} />
@@ -201,19 +217,9 @@ function Operations({ rows, window, frequency, onFrequency, expandedRows, onExpa
           spanGaps: false
         }] }} />
       </div>}
-      <ReportTable rows={rows.length ? periods : []} columns={[
+      <ReportTable rows={periods.filter((row) => row.count > 0)} columns={[
         ['period', 'Início do subperíodo', (row) => row.date.toLocaleDateString('pt-BR')],
         ...OPERATING_COLUMNS
-      ]} />
-    </Block>
-    <Block title="Desempenho por veículo e viagem">
-      {note(`${vehicles.length} veículos · ${rows.length} viagens`)}
-      <ReportTable rows={vehicles} expandedRows={expandedRows} onExpand={onExpand} columns={[
-        ['vehicle', 'Ativo', (row) => row.deviceName],
-        ['driver', 'Motorista / resumo', (row) => row.driverName],
-        ...OPERATING_COLUMNS.slice(1).filter(([id]) => id !== 'efficiency'),
-        ['efficiency', 'Eficiência (km/L)', (row) => row.children ? fmt(row.kmPerLiter) : fmt(summarize([row]).kmPerLiter)],
-        ['stop', 'Fim da viagem / total', (row) => row.children ? `${row.count} viagens` : date(row.stop)]
       ]} />
     </Block>
     <Block title="Desempenho por motorista">
@@ -235,7 +241,8 @@ function Quality({ rows, tripsAvailable, charges, purchases, error }) {
     <Card.Content>
       {tripsAvailable && <ul>
         <li>Combustível: {coverage(rows, 'fuelLiters')} viagens.</li>
-        <li>Marcha lenta: {coverage(rows, 'idlingLiters')} viagens.</li>
+        <li>Duração da marcha lenta ao fim da viagem: {coverage(rows, 'idlingSeconds')} viagens.</li>
+        <li>Combustível em marcha lenta: {coverage(rows, 'idlingLiters')} viagens.</li>
         <li>Energia em condução: {coverage(rows, 'energyKwh')} viagens.</li>
         <li>Viagens sem medição de combustível, marcha lenta ou energia: {without.length} de {rows.length}.</li>
         <li>Litros estimados pelo nível do tanque: {fmt(sumAvailable(estimates, 'fuelLiters'))} em {estimates.length} viagens.</li>
@@ -260,6 +267,7 @@ export function Panels(props) {
         {tripsAvailable && <>
           <Metrics items={[
             ['Combustível consumido', fmt(totals.fuelLiters), 'L', IconFuelGas],
+            ['Distância com dados de combustível', fmt(sumAvailable(rows.filter((row) => Number.isFinite(row.fuelLiters)), 'km')), 'km', IconRoute],
             ['Eficiência', fmt(totals.kmPerLiter), 'km/L', IconGraphChart],
             ['Consumo específico', fmt(totals.litersPer100Km), 'L/100 km', IconRuler],
             ['Custo estimado de combustível', money(estimatedCost(totals.fuelLiters, prices.fuel)), '', IconFuelGas]
@@ -271,10 +279,11 @@ export function Panels(props) {
       {id === 'fm-marcha-lenta' && tripsAvailable && <>
         <Metrics items={[
           ['Combustível em marcha lenta', fmt(totals.idlingLiters), 'L', IconEngine],
+          ['Marcha lenta ao fim das viagens', duration(sumAvailable(rows, 'idlingSeconds')), '', IconRoute],
           ['Participação no consumo', fmt(totals.idleShare), '%', IconGraphChart],
           ['Custo estimado de marcha lenta', money(estimatedCost(totals.idlingLiters, prices.fuel)), '', IconFuelGas]
         ]} />
-        {note(`Fonte: consumo por viagem do MyGeotab. Marcha lenta disponível em ${coverage(rows, 'idlingLiters')} viagens. A participação usa viagens com as duas medições. O custo já compõe o custo total de combustível.`)}
+        {note(`O MyGeotab informou a duração em ${coverage(rows, 'idlingSeconds')} viagens e os litros em ${coverage(rows, 'idlingLiters')}. A participação usa viagens com medição de litros em marcha lenta e no total. O custo já compõe o custo total de combustível.`)}
       </>}
       {id === 'fm-eletrificacao' && <Charging {...props} totals={totals} />}
       {id === 'fm-operacao' && tripsAvailable && <Operations {...props} />}

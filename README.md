@@ -4,7 +4,7 @@ Add-in de leitura para MyGeotab. Integra a API pela sessão autenticada fornecid
 
 ## Fontes e fórmulas
 
-- `Trip`: distância em km, motorista e limites da viagem.
+- `Trip`: distância em km, motorista, limites da viagem e duração da marcha lenta ao fim da viagem. A duração não é convertida em litros.
 - `FuelAndEnergyUsed`: combustível total e em marcha lenta (litros), energia total e em marcha lenta (kWh) e horário do registro, quando houver registros para o ativo.
 - `StatusData` com `DiagnosticFuelLevelId`: nível do tanque em percentual. A estimativa de litros por viagem é a queda percentual entre leituras próximas ao início e ao fim, multiplicada pela capacidade informada do tanque. Para BYD Atto 2 DM-i 2027 são usados 45 L; para BYD Tang / Song Plus 2027, 57 L. A associação do modelo usa o campo de observação do ativo (`Device.comment`).
 - `StatusData` com `DiagnosticElectricEnergyOutId` e `DiagnosticElectricEnergyInId`: contadores acumulados de energia da bateria, em kWh. O add-in associa leituras próximas ao início e ao fim da viagem e calcula a diferença dos contadores. Energia de saída é consumo; energia de entrada é medida à parte e não é tratada como recarga.
