@@ -121,7 +121,7 @@ export function aggregateFuelEfficiency(trips, usages, statusData = [], devices 
     const measuredEnergyOut = differenceAtTrip(statusByKey, deviceId, ENERGY_OUT_DIAGNOSTIC, trip.start, trip.stop);
     const measuredEnergyIn = differenceAtTrip(statusByKey, deviceId, ENERGY_IN_DIAGNOSTIC, trip.start, trip.stop);
     const drivingEnergyKwh = totalEnergyKwh !== null
-      ? (idlingEnergyKwh === null ? totalEnergyKwh : Math.max(0, totalEnergyKwh - idlingEnergyKwh))
+      ? (idlingEnergyKwh === null ? totalEnergyKwh : totalEnergyKwh - idlingEnergyKwh)
       : measuredEnergyOut;
     const energyInKwh = measuredEnergyIn;
     const hasMeasurement = Boolean(usage) || liters !== null || drivingEnergyKwh !== null || energyInKwh !== null;
@@ -234,10 +234,35 @@ export async function loadFuelData(api, window) {
   if (!Array.isArray(result) || result.length !== 2 || result.some((part) => !Array.isArray(part))) {
     throw new Error('A API retornou resultado incompleto; os totais foram descartados.');
   }
-  const deviceIds = [...new Set(result[0].map(deviceIdOf).filter(Boolean))];
+  if (result.some((part) => part.length >= STATUS_LIMIT)) {
+    throw new Error('Viagens ou consumo por viagem atingiram o limite da API. Reduza o período.');
+  }
+  const trips = result[0].filter((trip) => inWindow(trip.stop, window));
+  const deviceIds = [...new Set(trips.map(deviceIdOf).filter(Boolean))];
   const [statusData, devices] = await Promise.all([
     getStatusDataLimited(api, deviceIds, window.fromUtc, window.toUtc),
-    apiGet(api, 'Device', { deviceIds }, deviceIds.length || STATUS_LIMIT)
+    deviceIds.length ? apiGet(api, 'Device', { deviceIds }, deviceIds.length) : Promise.resolve([])
   ]);
-  return aggregateFuelEfficiency(result[0], result[1], statusData, devices);
+  return aggregateFuelEfficiency(trips, result[1], statusData, devices);
+}
+
+function inWindow(value, window) {
+  const time = Date.parse(value);
+  return time >= +window.from && time < +window.toExclusive;
+}
+
+export async function loadEventSource(api, window, typeName, dateField) {
+  try {
+    const rows = await apiGet(api, typeName, { fromDate: window.fromUtc, toDate: window.toUtc });
+    if (!Array.isArray(rows)) throw new Error('Resposta inválida da API.');
+    const seen = new Set();
+    const records = rows.filter((row) => {
+      if (!inWindow(row[dateField], window) || (row.id && seen.has(row.id))) return false;
+      if (row.id) seen.add(row.id);
+      return true;
+    });
+    return { records, status: rows.length >= STATUS_LIMIT ? 'partial' : 'ready' };
+  } catch (error) {
+    return { records: [], status: 'error', message: error?.message || 'Consulta indisponível.' };
+  }
 }

@@ -1,16 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Alert, Button, Card, DateRange, Dropdown, GET_THIS_MONTH_OPTION, IconBatteryFull, IconEngine, IconFuelGas, IconGraphChart, IconRoute, IconRuler, SummaryTile, SummaryTileBar, Table } from '@geotab/zenith';
-import { loadFuelData, localMonthWindow } from './data.js';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, Button, DateRange, Dropdown, GET_THIS_MONTH_OPTION, Tabs } from '@geotab/zenith';
+import { loadEventSource, loadFuelData, localMonthWindow } from './data.js';
+import { Panels, Prices, REPORT_TABS } from './panels.jsx';
 
 const DATE_RANGE_OPTIONS = ['Today', 'Yesterday', 'ThisWeek', 'LastWeek', 'ThisMonth', 'LastMonth', 'LastThreeMonths', 'Custom'];
-const fmt = (value, digits = 1) => value === null || value === undefined ? 'Sem dados' : new Intl.NumberFormat('pt-BR', { maximumFractionDigits: digits }).format(value);
 const periodLabel = (range) => `${range.from.toLocaleDateString('pt-BR')} – ${range.to.toLocaleDateString('pt-BR')}`;
 const idOf = (value) => typeof value === 'string' ? value : value?.id;
 const displayName = (person) => [person?.firstName, person?.lastName].filter(Boolean).join(' ').trim() || person?.name;
-
-function MetricValue({ icon: Icon, value, unit }) {
-  return <span className="fuelmanager-kpi-value"><Icon className="fuelmanager-kpi-icon" size="large" /><span>{value} {unit}</span></span>;
-}
 
 function createGroupItems(groups) {
   const byId = new Map(groups.map((group) => [group.id, group]));
@@ -81,6 +77,8 @@ export function App({ api: initialApi, state: initialState, register }) {
   const [window, setWindow] = useState(initialWindow);
   const [dateRange, setDateRange] = useState(initialRange);
   const [data, setData] = useState(null);
+  const [charges, setCharges] = useState(null);
+  const [purchases, setPurchases] = useState(null);
   const [devices, setDevices] = useState([]);
   const [drivers, setDrivers] = useState([]);
   const [groups, setGroups] = useState([]);
@@ -88,34 +86,73 @@ export function App({ api: initialApi, state: initialState, register }) {
   const [deviceIds, setDeviceIds] = useState([]);
   const [driverIds, setDriverIds] = useState([]);
   const [expandedVehicleIds, setExpandedVehicleIds] = useState([]);
+  const [tab, setTab] = useState(REPORT_TABS[0].id);
+  const [prices, setPrices] = useState({ fuel: null, energy: null });
+  const [frequency, setFrequency] = useState('day');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [errorDismissed, setErrorDismissed] = useState(false);
+  const request = useRef(0);
+  const currentWindow = useRef(initialWindow);
 
   const reload = async (nextApi = api, nextState = addinState, nextWindow = window) => {
+    const requestId = ++request.current;
     setApi(nextApi);
     setAddinState(nextState);
     setLoading(true);
     setError(null);
+    setErrorDismissed(false);
+    setData(null);
+    setCharges(null);
+    setPurchases(null);
+    const loadSource = async (type, dateField, setter) => {
+      const result = await loadEventSource(nextApi, nextWindow, type, dateField);
+      if (request.current === requestId) setter(result);
+    };
+    const sources = [
+      loadSource('ChargeEvent', 'startTime', setCharges),
+      loadSource('FuelTransaction', 'dateTime', setPurchases)
+    ];
+    const getCatalog = (typeName, search) => new Promise((resolve, reject) =>
+      nextApi.call('Get', { typeName, search }, resolve, reject)
+    ).then((result) => {
+      if (!Array.isArray(result)) throw new Error(`Resposta inválida do cadastro ${typeName}.`);
+      return result;
+    });
     try {
-      const [result, deviceList, driverList, groupList] = await Promise.all([
+      const [result, deviceList, driverList, groupList] = await Promise.allSettled([
         loadFuelData(nextApi, nextWindow),
-        new Promise((resolve, reject) => nextApi.call('Get', { typeName: 'Device', search: {} }, resolve, reject)),
-        new Promise((resolve, reject) => nextApi.call('Get', { typeName: 'User', search: { isDriver: true } }, resolve, reject)),
-        new Promise((resolve, reject) => nextApi.call('Get', { typeName: 'Group', search: {} }, resolve, reject))
+        getCatalog('Device', {}),
+        getCatalog('User', { isDriver: true }),
+        getCatalog('Group', {})
       ]);
-      setData(result);
-      setDevices(deviceList || []);
-      setDrivers(driverList || []);
-      setGroups(groupList || []);
-    } catch (e) {
-      setData(null);
-      setError(e?.message || 'Não foi possível carregar os dados reais do MyGeotab.');
-    } finally { setLoading(false); }
+      if (request.current !== requestId) return;
+      if (result.status === 'fulfilled') setData(result.value);
+      if (deviceList.status === 'fulfilled') setDevices(deviceList.value);
+      if (driverList.status === 'fulfilled') setDrivers(driverList.value);
+      if (groupList.status === 'fulfilled') setGroups(groupList.value);
+      const failures = [[result, 'Viagens e medições'], [deviceList, 'Veículos'], [driverList, 'Motoristas'], [groupList, 'Grupos']]
+        .filter(([response]) => response.status === 'rejected')
+        .map(([response, source]) => `${source}: ${response.reason?.message || 'Consulta indisponível.'}`);
+      setError(failures.length ? failures.join(' ') : null);
+      if (deviceList.status === 'rejected') setDevices([]);
+      if (driverList.status === 'rejected') setDrivers([]);
+      if (groupList.status === 'rejected') setGroups([]);
+    } finally {
+      await Promise.all(sources);
+      if (request.current === requestId) setLoading(false);
+    }
   };
 
-  useEffect(() => { register((nextApi, nextState, blurred) => { if (blurred) return; reload(nextApi, nextState); }); reload(); }, []);
+  useEffect(() => {
+    register((nextApi, nextState, blurred) => {
+      if (!blurred) reload(nextApi, nextState, currentWindow.current);
+    });
+    reload();
+  }, []);
 
   const deviceById = useMemo(() => new Map(devices.map((device) => [device.id, device])), [devices]);
+  const deviceNames = useMemo(() => new Map(devices.map((device) => [device.id, device.name])), [devices]);
   const driverById = useMemo(() => new Map(drivers.map((driver) => [driver.id, driver])), [drivers]);
   const groupItems = useMemo(() => createGroupItems(groups), [groups]);
   const expandedGroupIds = useMemo(() => getDescendantGroupIds(groupIds, groups), [groupIds, groups]);
@@ -129,6 +166,7 @@ export function App({ api: initialApi, state: initialState, register }) {
     const name = displayName(driver);
     return {
       ...row,
+      isBev: (device?.groups || []).some((group) => idOf(group) === 'GroupBatteryElectricVehicleId'),
       deviceName: device?.name || (row.deviceName && row.deviceName !== row.deviceId ? row.deviceName : 'Ativo sem nome cadastrado'),
       driverName: name || (row.driverName && row.driverName !== row.driverId ? row.driverName : 'Motorista não identificado')
     };
@@ -138,52 +176,15 @@ export function App({ api: initialApi, state: initialState, register }) {
     (!deviceIds.length || deviceIds.includes(row.deviceId)) &&
     (!driverIds.length || driverIds.includes(row.driverId))
   ), [rows, groupDeviceIds, deviceIds, driverIds]);
-  const matched = filtered.filter((row) => row.sourceId);
-  const measuredDistanceRows = matched.filter((row) => row.km !== null);
-  const fuelRows = filtered.filter((row) => row.fuelLiters !== null);
-  const fuelDistanceKm = fuelRows.filter((row) => row.km !== null).reduce((total, row) => total + row.km, 0);
-  const distanceKm = measuredDistanceRows.length ? measuredDistanceRows.reduce((total, row) => total + row.km, 0) : null;
-  const fuelLiters = fuelRows.length ? fuelRows.reduce((total, row) => total + row.fuelLiters, 0) : null;
-  const measuredTotal = (key) => {
-    const values = matched.filter((row) => Number.isFinite(row[key]));
-    return values.length ? values.reduce((total, row) => total + row[key], 0) : null;
+  const filterSource = (source, byDriver) => source && {
+    ...source,
+    records: source.records.filter((row) => {
+      const deviceId = idOf(row.device);
+      return (!groupDeviceIds || groupDeviceIds.has(deviceId)) &&
+        (!deviceIds.length || deviceIds.includes(deviceId)) &&
+        (!byDriver || !driverIds.length || driverIds.includes(idOf(row.driver)));
+    })
   };
-  const kmPerLiter = fuelDistanceKm > 0 && fuelLiters > 0 ? fuelDistanceKm / fuelLiters : null;
-  const litersPer100Km = fuelDistanceKm > 0 && fuelLiters !== null ? 100 * fuelLiters / fuelDistanceKm : null;
-  const coverage = filtered.length ? matched.length / filtered.length : null;
-  const coverageText = coverage === null ? 'Sem viagens no período' : `${matched.length} de ${filtered.length} viagens conciliadas (${fmt(coverage * 100, 1)}%)`;
-  const vehicleRows = useMemo(() => {
-    const grouped = new Map();
-    filtered.forEach((row) => {
-      const key = row.deviceId || row.deviceName;
-      const group = grouped.get(key) || { id: `vehicle:${key}`, deviceId: row.deviceId, deviceName: row.deviceName, trips: [] };
-      group.trips.push(row);
-      grouped.set(key, group);
-    });
-    const sumAvailable = (trips, field) => {
-      const values = trips.map((trip) => trip[field]).filter(Number.isFinite);
-      return values.length ? values.reduce((sum, value) => sum + value, 0) : null;
-    };
-    return [...grouped.values()].map((group) => ({
-      id: group.id,
-      kind: 'vehicle',
-      deviceName: group.deviceName,
-      driverName: 'Resumo do veículo',
-      km: sumAvailable(group.trips, 'km'),
-      fuelLiters: sumAvailable(group.trips, 'fuelLiters'),
-      energyKwh: sumAvailable(group.trips, 'energyKwh'),
-      stop: `${group.trips.length} ${group.trips.length === 1 ? 'viagem' : 'viagens'}`,
-      children: group.trips.map((trip) => ({ ...trip, kind: 'trip' }))
-    }));
-  }, [filtered]);
-  const columns = [
-    { id: 'vehicle', title: 'Ativo', render: (row) => row.deviceName },
-    { id: 'driver', title: 'Motorista / resumo', render: (row) => row.driverName },
-    { id: 'distance', title: 'Distância (km)', render: (row) => fmt(row.km, 2) },
-    { id: 'fuel', title: 'Combustível estimado (L)', render: (row) => fmt(row.fuelLiters, 2) },
-    { id: 'electricity', title: 'Energia em condução (kWh)', render: (row) => fmt(row.energyKwh, 2) },
-    { id: 'date', title: 'Fim da viagem / total', render: (row) => row.kind === 'vehicle' ? row.stop : row.stop ? new Date(row.stop).toLocaleString('pt-BR') : 'Sem dados' }
-  ];
 
   const handleDateRangeChange = (nextRange) => {
     if (!nextRange?.from || !nextRange?.to || nextRange.from > nextRange.to) {
@@ -192,6 +193,7 @@ export function App({ api: initialApi, state: initialState, register }) {
     }
     setDateRange(nextRange);
     const nextWindow = dateRangeWindow(nextRange);
+    currentWindow.current = nextWindow;
     setWindow(nextWindow);
     reload(api, addinState, nextWindow);
   };
@@ -209,20 +211,15 @@ export function App({ api: initialApi, state: initialState, register }) {
       <div className="fuelmanager-filter"><Dropdown {...dropdownProps} id="fuelmanager-devices" name="veiculos" filterName="Veículos" placeholder="Todos os veículos" triggerAriaLabel="Filtrar por veículos" dialogAriaLabel="Selecionar veículos" dataItems={devices.map((device) => ({ id: device.id, name: device.name || 'Ativo sem nome cadastrado' }))} value={deviceIds} onChange={(selection) => setDeviceIds(selection.map((item) => item.id))} isLoading={loading} /></div>
       <div className="fuelmanager-filter"><Dropdown {...dropdownProps} id="fuelmanager-drivers" name="motoristas" filterName="Motoristas" placeholder="Todos os motoristas" triggerAriaLabel="Filtrar por motoristas" dialogAriaLabel="Selecionar motoristas" dataItems={drivers.map((driver) => ({ id: driver.id, name: displayName(driver) || 'Motorista sem nome cadastrado' }))} value={driverIds} onChange={(selection) => setDriverIds(selection.map((item) => item.id))} isLoading={loading} /></div>
     </section>
-    {error && <div className="fuelmanager-status"><Alert id="fuelmanager-error" header="Falha ao carregar" text={error} type="error" isOpen onClose={() => setError(null)} buttons={{ primary: { text: 'Fechar', onClick: () => setError(null) } }} /></div>}
+    <Prices onApply={setPrices} />
+    <Tabs tabs={REPORT_TABS} activeTabId={tab} onTabChange={setTab} />
+    {error && !errorDismissed && <div className="fuelmanager-status"><Alert id="fuelmanager-error" header="Falha ao carregar" text={error} type="error" isOpen onClose={() => setErrorDismissed(true)} buttons={{ primary: { text: 'Fechar', onClick: () => setErrorDismissed(true) } }} /></div>}
     {loading && <p className="fuelmanager-loading" role="status" aria-live="polite">Carregando dados do período…</p>}
-    {data && <>
-      <p className="fuelmanager-coverage" role="status">Cobertura de consumo: <strong>{coverageText}</strong>. As viagens sem conciliação não entram nos indicadores de eficiência.</p>
-      <SummaryTileBar className="fuelmanager-kpis" aria-label="Indicadores de consumo e energia">
-        <SummaryTile title="Distância conciliada" isLoading={loading}><MetricValue icon={IconRoute} value={fmt(distanceKm, 1)} unit="km" /></SummaryTile>
-        <SummaryTile title="Combustível estimado" isLoading={loading}><MetricValue icon={IconFuelGas} value={fmt(fuelLiters, 1)} unit="L" /></SummaryTile>
-        <SummaryTile title="Eficiência estimada" isLoading={loading}><MetricValue icon={IconGraphChart} value={fmt(kmPerLiter, 2)} unit="km/L" /></SummaryTile>
-        <SummaryTile title="Consumo específico estimado" isLoading={loading}><MetricValue icon={IconRuler} value={fmt(litersPer100Km, 2)} unit="L/100 km" /></SummaryTile>
-        <SummaryTile title="Combustível em marcha lenta" isLoading={loading}><MetricValue icon={IconEngine} value={fmt(measuredTotal('idlingLiters'), 1)} unit="L" /></SummaryTile>
-        <SummaryTile title="Energia usada em condução" isLoading={loading}><MetricValue icon={IconBatteryFull} value={fmt(measuredTotal('energyKwh'), 1)} unit="kWh" /></SummaryTile>
-      </SummaryTileBar>
-      <Card className="fuelmanager-quality" title="Qualidade dos dados" size="M" fullWidth autoHeight scrollableContent={false}><Card.Content>{coverageText}. Litros estimados pela variação do nível percentual e pela capacidade do tanque informada para cada modelo; nível estável ou leitura distante da viagem não é tratado como consumo zero. Energia em recargas não é inferida do consumo em condução. A equivalência km/L-e permanece indisponível enquanto o fator de conversão da fonte não for confirmado.</Card.Content></Card>
-      <section className="fuelmanager-table-section" aria-labelledby="fuelmanager-trips-title"><div className="fuelmanager-section-heading"><h2 id="fuelmanager-trips-title">Desempenho por veículo e viagem</h2><span>{vehicleRows.length} {vehicleRows.length === 1 ? 'veículo' : 'veículos'} · {filtered.length} {filtered.length === 1 ? 'viagem' : 'viagens'}</span></div><Table isLoading={loading} columns={columns.map(({ id, title, render }) => ({ id, title, columnComponent: { render: (entity) => render(entity) } }))} entities={vehicleRows} expandedRows={expandedVehicleIds} onExpand={(id, isExpanded) => setExpandedVehicleIds((current) => isExpanded ? [...new Set([...current, id])] : current.filter((expandedId) => expandedId !== id))}>{filtered.length === 0 && !loading && <Table.Empty description="Nenhuma viagem real encontrada para os filtros e o período selecionados." />}</Table></section>
-    </>}
+    <Panels tab={tab} rows={filtered} tripsAvailable={Boolean(data)} loading={loading} error={error}
+      charges={filterSource(charges, false)} purchases={filterSource(purchases, true)}
+      prices={prices} window={window} frequency={frequency} onFrequency={setFrequency} deviceNames={deviceNames}
+      expandedRows={expandedVehicleIds} onExpand={(id, open) => setExpandedVehicleIds((current) =>
+        open ? [...new Set([...current, id])] : current.filter((item) => item !== id)
+      )} />
   </main>;
 }

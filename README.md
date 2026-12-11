@@ -8,10 +8,11 @@ Add-in de leitura para MyGeotab. Integra a API pela sessão autenticada fornecid
 - `FuelAndEnergyUsed`: combustível total e em marcha lenta (litros), energia total e em marcha lenta (kWh) e horário do registro, quando houver registros para o ativo.
 - `StatusData` com `DiagnosticFuelLevelId`: nível do tanque em percentual. A estimativa de litros por viagem é a queda percentual entre leituras próximas ao início e ao fim, multiplicada pela capacidade informada do tanque. Para BYD Atto 2 DM-i 2027 são usados 45 L; para BYD Tang / Song Plus 2027, 57 L. A associação do modelo usa o campo de observação do ativo (`Device.comment`).
 - `StatusData` com `DiagnosticElectricEnergyOutId` e `DiagnosticElectricEnergyInId`: contadores acumulados de energia da bateria, em kWh. O add-in associa leituras próximas ao início e ao fim da viagem e calcula a diferença dos contadores. Energia de saída é consumo; energia de entrada é medida à parte e não é tratada como recarga.
-- Compra e preço exigiriam `FuelTransaction`; carga de bateria exigiria `ChargeEvent`. Não são inferidos aqui.
+- `FuelTransaction` fornece os volumes comprados e os gastos registrados agrupados por moeda.
+- `ChargeEvent` fornece a energia em kWh recebida em recarga. O relatório atribui sessões ao período pelo horário de início e identifica as estimadas pela Geotab.
 - km/L = soma dos km das viagens conciliadas ÷ soma dos litros conciliados.
 - L/100 km = 100 × soma dos litros ÷ soma dos km.
-- kWh/100 km fica indisponível sem confirmar quais viagens usam propulsão elétrica compatível.
+- kWh/100 km usa energia e distância das mesmas viagens em veículos do grupo oficial de elétricos a bateria.
 - km/L-e não é calculado até validar a fórmula e o fator de equivalência da fonte.
 - Campo ausente ou nulo é “Sem dados”; zero só é exibido quando medido pela API.
 
@@ -21,7 +22,9 @@ Na base `logos_ricardo`, `FuelAndEnergyUsed` e `FuelUsed` não retornaram regist
 
 ## Componentes
 
-Na versão local `@geotab/zenith` 3.19.2: indicadores usam `SummaryTile`/`SummaryTileBar`; filtro usa `Select`; ação usa `Button`; seção de qualidade usa `Card`; resultado tabular usa `Table`; falha usa `Alert`; título usa `Title`. Exports, props e providers foram conferidos nas declarações TypeScript públicas do pacote. A tela não depende de CDN.
+Na versão `@geotab/zenith` 3.19.2, os pilares usam [Tabs](https://developers.geotab.com/zenith-storybook/?path=/docs/header-tabs-tabs--docs), os preços usam [TextInput](https://developers.geotab.com/zenith-storybook/?path=/docs/fields-text-input--docs) e a série usa [Chart](https://developers.geotab.com/zenith-storybook/?path=/docs/data-chart-line-chart--docs). Os filtros usam `DateRange`, `Dropdown` e `Select`. Indicadores usam `SummaryTile` e as tabelas usam `Table`.
+
+Os preços em R$/L e R$/kWh são salvos no navegador por base. Custos estimados usam os litros consumidos ou a energia recebida nas recargas e aparecem junto da cobertura da medição. As compras registradas usam o valor e a moeda da transação. O filtro de motorista se aplica às viagens e às compras com motorista associado. Recargas seguem os filtros de período, grupo e veículo.
 
 ## Build e instalação
 
@@ -30,6 +33,6 @@ npm ci
 npm run build
 ```
 
-O build gera `main.js`, CSS/fontes Zenith e `site/configuration.json`, que incorpora os arquivos no formato do Add-In. O workflow `.github/workflows/deploy-fuelmanager-pages.yml` publica `site/` no GitHub Pages após integração à branch `main`; o endereço da configuração será `https://marcofilho433.github.io/add-in-dev-ops/configuration.json`, se Pages estiver habilitado para o repositório. A API AddIn é beta e o MCP conectado só documenta leitura; o registro na base precisa ser feito pelo procedimento de administração do MyGeotab.
+O build gera `main.js`, CSS e fontes Zenith e `site/configuration.json` com os arquivos incorporados. O GitHub Pages serve os arquivos da raiz da branch `main`. O cadastro na base `logos_ricardo` aponta para [index.html](https://marcofilho433.github.io/fuelmanager-mygeotab/index.html).
 
 Validação funcional ainda necessária em uma frota piloto: combustão, BEV e PHEV, com conferência de cobertura e amostras do portal.
