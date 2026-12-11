@@ -87,6 +87,7 @@ export function App({ api: initialApi, state: initialState, register }) {
   const [groupIds, setGroupIds] = useState([]);
   const [deviceIds, setDeviceIds] = useState([]);
   const [driverIds, setDriverIds] = useState([]);
+  const [expandedVehicleIds, setExpandedVehicleIds] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
@@ -151,13 +152,37 @@ export function App({ api: initialApi, state: initialState, register }) {
   const litersPer100Km = fuelDistanceKm > 0 && fuelLiters !== null ? 100 * fuelLiters / fuelDistanceKm : null;
   const coverage = filtered.length ? matched.length / filtered.length : null;
   const coverageText = coverage === null ? 'Sem viagens no período' : `${matched.length} de ${filtered.length} viagens conciliadas (${fmt(coverage * 100, 1)}%)`;
+  const vehicleRows = useMemo(() => {
+    const grouped = new Map();
+    filtered.forEach((row) => {
+      const key = row.deviceId || row.deviceName;
+      const group = grouped.get(key) || { id: `vehicle:${key}`, deviceId: row.deviceId, deviceName: row.deviceName, trips: [] };
+      group.trips.push(row);
+      grouped.set(key, group);
+    });
+    const sumAvailable = (trips, field) => {
+      const values = trips.map((trip) => trip[field]).filter(Number.isFinite);
+      return values.length ? values.reduce((sum, value) => sum + value, 0) : null;
+    };
+    return [...grouped.values()].map((group) => ({
+      id: group.id,
+      kind: 'vehicle',
+      deviceName: group.deviceName,
+      driverName: 'Resumo do veículo',
+      km: sumAvailable(group.trips, 'km'),
+      fuelLiters: sumAvailable(group.trips, 'fuelLiters'),
+      energyKwh: sumAvailable(group.trips, 'energyKwh'),
+      stop: `${group.trips.length} ${group.trips.length === 1 ? 'viagem' : 'viagens'}`,
+      children: group.trips.map((trip) => ({ ...trip, kind: 'trip' }))
+    }));
+  }, [filtered]);
   const columns = [
     { id: 'vehicle', title: 'Ativo', render: (row) => row.deviceName },
-    { id: 'driver', title: 'Motorista', render: (row) => row.driverName },
+    { id: 'driver', title: 'Motorista / resumo', render: (row) => row.driverName },
     { id: 'distance', title: 'Distância (km)', render: (row) => fmt(row.km, 2) },
     { id: 'fuel', title: 'Combustível estimado (L)', render: (row) => fmt(row.fuelLiters, 2) },
     { id: 'electricity', title: 'Energia em condução (kWh)', render: (row) => fmt(row.energyKwh, 2) },
-    { id: 'date', title: 'Fim da viagem', render: (row) => row.stop ? new Date(row.stop).toLocaleString('pt-BR') : 'Sem dados' }
+    { id: 'date', title: 'Fim da viagem / total', render: (row) => row.kind === 'vehicle' ? row.stop : row.stop ? new Date(row.stop).toLocaleString('pt-BR') : 'Sem dados' }
   ];
 
   const handleDateRangeChange = (nextRange) => {
@@ -197,7 +222,7 @@ export function App({ api: initialApi, state: initialState, register }) {
         <SummaryTile title="Energia usada em condução" isLoading={loading}><MetricValue icon={IconBatteryFull} value={fmt(measuredTotal('energyKwh'), 1)} unit="kWh" /></SummaryTile>
       </SummaryTileBar>
       <Card className="fuelmanager-quality" title="Qualidade dos dados" size="M" fullWidth autoHeight scrollableContent={false}><Card.Content>{coverageText}. Litros estimados pela variação do nível percentual e pela capacidade do tanque informada para cada modelo; nível estável ou leitura distante da viagem não é tratado como consumo zero. Energia em recargas não é inferida do consumo em condução. A equivalência km/L-e permanece indisponível enquanto o fator de conversão da fonte não for confirmado.</Card.Content></Card>
-      <section className="fuelmanager-table-section" aria-labelledby="fuelmanager-trips-title"><div className="fuelmanager-section-heading"><h2 id="fuelmanager-trips-title">Desempenho por viagem</h2><span>{filtered.length} {filtered.length === 1 ? 'viagem' : 'viagens'}</span></div><Table isLoading={loading} columns={columns.map(({ id, title, render }) => ({ id, title, columnComponent: { render: (entity) => render(entity) } }))} entities={filtered.map((row) => ({ id: row.id, ...row }))}>{filtered.length === 0 && !loading && <Table.Empty description="Nenhuma viagem real encontrada para os filtros e o período selecionados." />}</Table></section>
+      <section className="fuelmanager-table-section" aria-labelledby="fuelmanager-trips-title"><div className="fuelmanager-section-heading"><h2 id="fuelmanager-trips-title">Desempenho por veículo e viagem</h2><span>{vehicleRows.length} {vehicleRows.length === 1 ? 'veículo' : 'veículos'} · {filtered.length} {filtered.length === 1 ? 'viagem' : 'viagens'}</span></div><Table isLoading={loading} columns={columns.map(({ id, title, render }) => ({ id, title, columnComponent: { render: (entity) => render(entity) } }))} entities={vehicleRows} expandedRows={expandedVehicleIds} onExpand={(id, isExpanded) => setExpandedVehicleIds((current) => isExpanded ? [...new Set([...current, id])] : current.filter((expandedId) => expandedId !== id))}>{filtered.length === 0 && !loading && <Table.Empty description="Nenhuma viagem real encontrada para os filtros e o período selecionados." />}</Table></section>
     </>}
   </main>;
 }
