@@ -1,7 +1,6 @@
 const DAY = 24 * 60 * 60 * 1000;
 const STATUS_LIMIT = 5000;
 const STATUS_MARGIN = 2 * 60 * 1000;
-const STATUS_MATCH_TOLERANCE = 60 * 1000;
 const ENERGY_OUT_DIAGNOSTIC = 'DiagnosticElectricEnergyOutId';
 const ENERGY_IN_DIAGNOSTIC = 'DiagnosticElectricEnergyInId';
 
@@ -15,26 +14,22 @@ function deviceIdOf(row) { return typeof row?.device === 'string' ? row.device :
 
 function statusKey(deviceId, diagnosticId) { return `${deviceId}|${diagnosticId}`; }
 
-function nearestMeasurement(rows, targetTime) {
+function measurementAtOrBefore(rows, targetTime) {
   let nearest = null;
-  let nearestDelta = Infinity;
-  let ambiguous = false;
   for (const row of rows || []) {
     const time = Date.parse(row?.dateTime);
-    if (!Number.isFinite(time) || !Number.isFinite(row?.data)) continue;
-    const delta = Math.abs(time - targetTime);
-    if (delta > STATUS_MATCH_TOLERANCE) continue;
-    if (delta < nearestDelta) { nearest = row; nearestDelta = delta; ambiguous = false; }
-    else if (delta === nearestDelta && row.data !== nearest?.data) ambiguous = true;
+    if (!Number.isFinite(time) || !Number.isFinite(row?.data) || time > targetTime) continue;
+    if (!nearest || time > Date.parse(nearest.dateTime)) nearest = row;
+    else if (time === Date.parse(nearest.dateTime) && row.data !== nearest.data) return null;
   }
-  return ambiguous ? null : nearest;
+  return nearest;
 }
 
 function differenceAtTrip(statusByKey, deviceId, diagnosticId, start, stop) {
   const series = statusByKey.get(statusKey(deviceId, diagnosticId));
   if (!series || !start || !stop) return null;
-  const first = nearestMeasurement(series, Date.parse(start));
-  const last = nearestMeasurement(series, Date.parse(stop));
+  const first = measurementAtOrBefore(series, Date.parse(start));
+  const last = measurementAtOrBefore(series, Date.parse(stop));
   if (!first || !last) return null;
   const delta = last.data - first.data;
   return Number.isFinite(delta) && delta >= 0 ? delta : null;
