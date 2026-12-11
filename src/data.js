@@ -1,4 +1,9 @@
 const DAY = 24 * 60 * 60 * 1000;
+const STATUS_LIMIT = 5000;
+const STATUS_MARGIN = 2 * 60 * 1000;
+const STATUS_MATCH_TOLERANCE = 60 * 1000;
+const ENERGY_OUT_DIAGNOSTIC = 'DiagnosticElectricEnergyOutId';
+const ENERGY_IN_DIAGNOSTIC = 'DiagnosticElectricEnergyInId';
 
 export function localMonthWindow(now = new Date()) {
   const start = new Date(now.getFullYear(), now.getMonth(), 1);
@@ -6,7 +11,36 @@ export function localMonthWindow(now = new Date()) {
   return { from: start, toExclusive: end, fromUtc: start.toISOString(), toUtc: end.toISOString() };
 }
 
-export function aggregateFuelEfficiency(trips, usages) {
+function deviceIdOf(row) { return typeof row?.device === 'string' ? row.device : row?.device?.id; }
+
+function statusKey(deviceId, diagnosticId) { return `${deviceId}|${diagnosticId}`; }
+
+function nearestMeasurement(rows, targetTime) {
+  let nearest = null;
+  let nearestDelta = Infinity;
+  let ambiguous = false;
+  for (const row of rows || []) {
+    const time = Date.parse(row?.dateTime);
+    if (!Number.isFinite(time) || !Number.isFinite(row?.data)) continue;
+    const delta = Math.abs(time - targetTime);
+    if (delta > STATUS_MATCH_TOLERANCE) continue;
+    if (delta < nearestDelta) { nearest = row; nearestDelta = delta; ambiguous = false; }
+    else if (delta === nearestDelta && row.data !== nearest?.data) ambiguous = true;
+  }
+  return ambiguous ? null : nearest;
+}
+
+function differenceAtTrip(statusByKey, deviceId, diagnosticId, start, stop) {
+  const series = statusByKey.get(statusKey(deviceId, diagnosticId));
+  if (!series || !start || !stop) return null;
+  const first = nearestMeasurement(series, Date.parse(start));
+  const last = nearestMeasurement(series, Date.parse(stop));
+  if (!first || !last) return null;
+  const delta = last.data - first.data;
+  return Number.isFinite(delta) && delta >= 0 ? delta : null;
+}
+
+export function aggregateFuelEfficiency(trips, usages, statusData = []) {
   const tripRows = (trips || []).filter((t) => t?.stop && Number.isFinite(new Date(t.stop).getTime()));
   const usageRows = (usages || []).filter((u) => u?.dateTime && Number.isFinite(new Date(u.dateTime).getTime()));
   const byDevice = new Map();
@@ -19,6 +53,14 @@ export function aggregateFuelEfficiency(trips, usages) {
   }
   for (const list of byDevice.values()) list.sort((a, b) => Date.parse(a.dateTime) - Date.parse(b.dateTime));
 
+  const statusByKey = new Map();
+  for (const reading of statusData || []) {
+    const key = statusKey(deviceIdOf(reading), reading?.diagnostic?.id);
+    const list = statusByKey.get(key) || [];
+    list.push(reading);
+    statusByKey.set(key, list);
+  }
+
   const seenTrip = new Set();
   const rows = [];
   let paired = 0;
@@ -27,13 +69,22 @@ export function aggregateFuelEfficiency(trips, usages) {
     if (seenTrip.has(key)) continue;
     seenTrip.add(key);
     const deviceId = trip.device?.id;
-    const candidates = (byDevice.get(deviceId) || []).filter((u) => Math.abs(Date.parse(u.dateTime) - Date.parse(trip.stop)) <= DAY);
+    const candidates = (byDevice.get(deviceId) || []).filter((u) => Math.abs(Date.parse(u.dateTime) - Date.parse(trip.stop)) <= 2 * 60 * 1000);
     const nearest = candidates.sort((a, b) => Math.abs(Date.parse(a.dateTime) - Date.parse(trip.stop)) - Math.abs(Date.parse(b.dateTime) - Date.parse(trip.stop)));
     const usage = nearest.length && (nearest.length === 1 || Math.abs(Date.parse(nearest[0].dateTime) - Date.parse(trip.stop)) < Math.abs(Date.parse(nearest[1].dateTime) - Date.parse(trip.stop))) ? nearest[0] : null;
     const km = Number.isFinite(trip.distance) ? trip.distance : null;
     const liters = Number.isFinite(usage?.totalFuelUsed) ? usage.totalFuelUsed : null;
-    const kwh = Number.isFinite(usage?.totalEnergyUsedKwh) ? usage.totalEnergyUsedKwh : null;
-    if (usage) paired += 1;
+    const idlingLiters = Number.isFinite(usage?.totalIdlingFuelUsedL) ? usage.totalIdlingFuelUsedL : null;
+    const totalEnergyKwh = Number.isFinite(usage?.totalEnergyUsedKwh) ? usage.totalEnergyUsedKwh : null;
+    const idlingEnergyKwh = Number.isFinite(usage?.totalIdlingEnergyUsedKwh) ? usage.totalIdlingEnergyUsedKwh : null;
+    const measuredEnergyOut = differenceAtTrip(statusByKey, deviceId, ENERGY_OUT_DIAGNOSTIC, trip.start, trip.stop);
+    const measuredEnergyIn = differenceAtTrip(statusByKey, deviceId, ENERGY_IN_DIAGNOSTIC, trip.start, trip.stop);
+    const drivingEnergyKwh = totalEnergyKwh !== null
+      ? (idlingEnergyKwh === null ? totalEnergyKwh : Math.max(0, totalEnergyKwh - idlingEnergyKwh))
+      : measuredEnergyOut;
+    const energyInKwh = measuredEnergyIn;
+    const hasMeasurement = Boolean(usage) || drivingEnergyKwh !== null || energyInKwh !== null;
+    if (hasMeasurement) paired += 1;
     rows.push({
       id: key,
       deviceId,
@@ -44,14 +95,18 @@ export function aggregateFuelEfficiency(trips, usages) {
       stop: trip.stop || null,
       km,
       fuelLiters: liters,
-      idlingLiters: Number.isFinite(usage?.idlingFuelUsed) ? usage.idlingFuelUsed : null,
-      energyKwh: kwh,
-      totalEnergyKwh: Number.isFinite(usage?.totalEnergyUsedKwh) ? usage.totalEnergyUsedKwh : null,
-      sourceId: usage?.id || null
+      idlingLiters,
+      energyKwh: drivingEnergyKwh,
+      energyRecoveredKwh: energyInKwh,
+      totalEnergyKwh,
+      sourceId: usage?.id || (drivingEnergyKwh !== null || energyInKwh !== null ? `status:${key}` : null)
     });
   }
   const matched = rows.filter((r) => r.sourceId);
-  const sum = (key) => matched.every((r) => r[key] !== null) ? matched.reduce((a, r) => a + r[key], 0) : null;
+  const sum = (key) => {
+    const values = matched.filter((r) => Number.isFinite(r[key]));
+    return values.length ? values.reduce((a, r) => a + r[key], 0) : null;
+  };
   const kmForFuel = matched.filter((r) => r.km !== null && r.fuelLiters !== null);
   const km = kmForFuel.reduce((a, r) => a + r.km, 0);
   const fuel = kmForFuel.reduce((a, r) => a + r.fuelLiters, 0);
@@ -70,19 +125,73 @@ export function aggregateFuelEfficiency(trips, usages) {
   };
 }
 
-function apiGet(api, typeName, search) {
-  return new Promise((resolve, reject) => api.call('Get', { typeName, search }, resolve, reject));
+function apiGet(api, typeName, search, resultsLimit = STATUS_LIMIT) {
+  return new Promise((resolve, reject) => api.call('Get', { typeName, search, resultsLimit }, resolve, reject));
+}
+
+function deduplicateStatusRows(rows) {
+  const seen = new Set();
+  return rows.filter((row) => {
+    const key = row?.id || `${deviceIdOf(row)}|${row?.diagnostic?.id}|${row?.dateTime}|${row?.data}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+async function getStatusData(api, deviceId, diagnosticId, fromUtc, toUtc, depth = 0) {
+  const rows = await apiGet(api, 'StatusData', {
+    deviceSearch: { id: deviceId },
+    diagnosticSearch: { id: diagnosticId },
+    fromDate: fromUtc,
+    toDate: toUtc
+  }, STATUS_LIMIT);
+  if (!Array.isArray(rows)) throw new Error('A API retornou medições em formato inválido.');
+  if (rows.length < STATUS_LIMIT) return rows;
+  if (depth >= 8) throw new Error('A consulta de medições atingiu o limite de paginação. Reduza o período.');
+  const from = Date.parse(fromUtc);
+  const to = Date.parse(toUtc);
+  const middle = Math.floor((from + to) / 2);
+  if (!Number.isFinite(middle) || middle <= from || middle >= to) return rows;
+  const [firstHalf, secondHalf] = await Promise.all([
+    getStatusData(api, deviceId, diagnosticId, new Date(from).toISOString(), new Date(middle).toISOString(), depth + 1),
+    getStatusData(api, deviceId, diagnosticId, new Date(middle).toISOString(), new Date(to).toISOString(), depth + 1)
+  ]);
+  return deduplicateStatusRows([...firstHalf, ...secondHalf]);
+}
+
+async function getStatusDataLimited(api, deviceIds, fromUtc, toUtc) {
+  const jobs = deviceIds.flatMap((deviceId) => [
+    [deviceId, ENERGY_OUT_DIAGNOSTIC],
+    [deviceId, ENERGY_IN_DIAGNOSTIC]
+  ]);
+  const marginFrom = new Date(Date.parse(fromUtc) - STATUS_MARGIN).toISOString();
+  const marginTo = new Date(Date.parse(toUtc) + STATUS_MARGIN).toISOString();
+  const result = [];
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(6, jobs.length) }, async () => {
+    while (cursor < jobs.length) {
+      const index = cursor++;
+      const [deviceId, diagnosticId] = jobs[index];
+      const rows = await getStatusData(api, deviceId, diagnosticId, marginFrom, marginTo);
+      result.push(...rows);
+    }
+  });
+  await Promise.all(workers);
+  return result;
 }
 
 export async function loadFuelData(api, window) {
   if (!api?.multiCall) throw new Error('Sessão MyGeotab indisponível. Reabra o add-in.');
   const calls = [
-    ['Get', { typeName: 'Trip', search: { fromDate: window.fromUtc, toDate: window.toUtc } }],
-    ['Get', { typeName: 'FuelAndEnergyUsed', search: { fromDate: window.fromUtc, toDate: window.toUtc } }]
+    ['Get', { typeName: 'Trip', search: { fromDate: window.fromUtc, toDate: window.toUtc }, resultsLimit: STATUS_LIMIT }],
+    ['Get', { typeName: 'FuelAndEnergyUsed', search: { fromDate: window.fromUtc, toDate: window.toUtc }, resultsLimit: STATUS_LIMIT }]
   ];
   const result = await new Promise((resolve, reject) => api.multiCall(calls, resolve, reject));
   if (!Array.isArray(result) || result.length !== 2 || result.some((part) => !Array.isArray(part))) {
     throw new Error('A API retornou resultado incompleto; os totais foram descartados.');
   }
-  return aggregateFuelEfficiency(result[0], result[1]);
+  const deviceIds = [...new Set(result[0].map(deviceIdOf).filter(Boolean))];
+  const statusData = await getStatusDataLimited(api, deviceIds, window.fromUtc, window.toUtc);
+  return aggregateFuelEfficiency(result[0], result[1], statusData);
 }

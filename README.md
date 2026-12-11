@@ -1,22 +1,34 @@
-# FuelManager para MyGeotab
+# Gestão de combustível e energia
 
-Add-in gerencial de leitura para combustível e energia elétrica, hospedado no GitHub Pages.
+Add-in de leitura para MyGeotab. Integra a API pela sessão autenticada fornecida pelo host. Requer uma URL HTTPS hospedada para registro no banco; não inserir `index.html` como URL do AddIn, pois esse caminho só é válido dentro do pacote de configuração.
 
-## Instalação
+## Fontes e fórmulas
 
-Use esta URL de configuração no cadastro do add-in:
+- `Trip`: distância em km, motorista e limites da viagem.
+- `FuelAndEnergyUsed`: combustível total e em marcha lenta (litros), energia total e em marcha lenta (kWh) e horário do registro, quando houver registros para o ativo.
+- `StatusData` com `DiagnosticElectricEnergyOutId` e `DiagnosticElectricEnergyInId`: contadores acumulados de energia da bateria, em kWh. O add-in associa leituras próximas ao início e ao fim da viagem e calcula a diferença dos contadores. Energia de saída é consumo; energia de entrada é medida à parte e não é tratada como recarga.
+- Compra e preço exigiriam `FuelTransaction`; carga de bateria exigiria `ChargeEvent`. Não são inferidos aqui.
+- km/L = soma dos km das viagens conciliadas ÷ soma dos litros conciliados.
+- L/100 km = 100 × soma dos litros ÷ soma dos km.
+- kWh/100 km fica indisponível sem confirmar quais viagens usam propulsão elétrica compatível.
+- km/L-e não é calculado até validar a fórmula e o fator de equivalência da fonte.
+- Campo ausente ou nulo é “Sem dados”; zero só é exibido quando medido pela API.
 
-`https://marcofilho433.github.io/fuelmanager-mygeotab/configuration.json`
+O consumo de marcha lenta já compõe `totalFuelUsed`; portanto, não é somado novamente. A consulta usa janela com início inclusivo e fim exclusivo, derivada da meia-noite local e convertida para UTC. Viagens deduplicadas por ID (ou dispositivo/início/fim). `FuelAndEnergyUsed` é conciliado pelo dispositivo e pelo fim da viagem, limitado a dois minutos. As séries de `StatusData` são lidas por ativo e diagnóstico, com paginação por intervalos de data quando necessário; as leituras usadas para calcular energia precisam estar a até um minuto do início e do fim. A cobertura informa viagens com medição de combustível ou energia associada.
 
-O banco de destino é `logos_ricardo`.
+Na base `logos_ricardo`, `FuelAndEnergyUsed` e `FuelUsed` não retornam registros para o período verificado, e o contador de combustível recebido em `StatusData` reporta zero. Por isso, combustível aparece como “Sem dados” até que a API forneça litros medidos. O Add-in não converte energia nem distância em litros.
 
-## Código-fonte
+## Componentes
 
-O código fonte React e os estilos ficam em `src/`. A interface usa `@geotab/zenith` 3.19.2. Para gerar os arquivos hospedados:
+Na versão local `@geotab/zenith` 3.19.2: indicadores usam `SummaryTile`/`SummaryTileBar`; filtro usa `Select`; ação usa `Button`; seção de qualidade usa `Card`; resultado tabular usa `Table`; falha usa `Alert`; título usa `Title`. Exports, props e providers foram conferidos nas declarações TypeScript públicas do pacote. A tela não depende de CDN.
+
+## Build e instalação
 
 ```powershell
 npm ci
 npm run build
 ```
 
-O comando atualiza os artefatos `main.js`, `main.css` e `configuration.json` na raiz, que o GitHub Pages serve diretamente. `index.html` é a página de visualização, enquanto o cadastro no MyGeotab deve apontar para o arquivo de configuração acima.
+O build gera `main.js`, CSS/fontes Zenith e `site/configuration.json`, que incorpora os arquivos no formato do Add-In. O workflow `.github/workflows/deploy-fuelmanager-pages.yml` publica `site/` no GitHub Pages após integração à branch `main`; o endereço da configuração será `https://marcofilho433.github.io/add-in-dev-ops/configuration.json`, se Pages estiver habilitado para o repositório. A API AddIn é beta e o MCP conectado só documenta leitura; o registro na base precisa ser feito pelo procedimento de administração do MyGeotab.
+
+Validação funcional ainda necessária em uma frota piloto: combustão, BEV e PHEV, com conferência de cobertura e amostras do portal.

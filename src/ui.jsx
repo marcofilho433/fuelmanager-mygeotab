@@ -134,12 +134,17 @@ export function App({ api: initialApi, state: initialState, register }) {
     (!driverIds.length || driverIds.includes(row.driverId))
   ), [rows, groupDeviceIds, deviceIds, driverIds]);
   const matched = filtered.filter((row) => row.sourceId);
-  const kmForFuel = matched.filter((row) => row.km !== null && row.fuelLiters !== null);
-  const distanceKm = kmForFuel.length ? kmForFuel.reduce((total, row) => total + row.km, 0) : null;
-  const fuelLiters = kmForFuel.length ? kmForFuel.reduce((total, row) => total + row.fuelLiters, 0) : null;
-  const measuredTotal = (key) => matched.length && matched.every((row) => row[key] !== null) ? matched.reduce((total, row) => total + row[key], 0) : null;
-  const kmPerLiter = distanceKm !== null && fuelLiters > 0 ? distanceKm / fuelLiters : null;
-  const litersPer100Km = distanceKm > 0 ? 100 * fuelLiters / distanceKm : null;
+  const measuredDistanceRows = matched.filter((row) => row.km !== null);
+  const fuelRows = filtered.filter((row) => row.fuelLiters !== null);
+  const fuelDistanceKm = fuelRows.filter((row) => row.km !== null).reduce((total, row) => total + row.km, 0);
+  const distanceKm = measuredDistanceRows.length ? measuredDistanceRows.reduce((total, row) => total + row.km, 0) : null;
+  const fuelLiters = fuelRows.length ? fuelRows.reduce((total, row) => total + row.fuelLiters, 0) : null;
+  const measuredTotal = (key) => {
+    const values = matched.filter((row) => Number.isFinite(row[key]));
+    return values.length ? values.reduce((total, row) => total + row[key], 0) : null;
+  };
+  const kmPerLiter = fuelDistanceKm > 0 && fuelLiters > 0 ? fuelDistanceKm / fuelLiters : null;
+  const litersPer100Km = fuelDistanceKm > 0 && fuelLiters !== null ? 100 * fuelLiters / fuelDistanceKm : null;
   const coverage = filtered.length ? matched.length / filtered.length : null;
   const coverageText = coverage === null ? 'Sem viagens no período' : `${matched.length} de ${filtered.length} viagens conciliadas (${fmt(coverage * 100, 1)}%)`;
   const columns = [
