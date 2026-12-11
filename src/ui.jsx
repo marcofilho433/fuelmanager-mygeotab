@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Alert, Button, Card, DateRange, Dropdown, GET_THIS_MONTH_OPTION, SummaryTile, SummaryTileBar, Table } from '@geotab/zenith';
+import { Alert, Button, Card, DateRange, Dropdown, GET_THIS_MONTH_OPTION, IconBatteryFull, IconEngine, IconFuelGas, IconGraphChart, IconRoute, IconRuler, SummaryTile, SummaryTileBar, Table } from '@geotab/zenith';
 import { loadFuelData, localMonthWindow } from './data.js';
 
 const DATE_RANGE_OPTIONS = ['Today', 'Yesterday', 'ThisWeek', 'LastWeek', 'ThisMonth', 'LastMonth', 'LastThreeMonths', 'Custom'];
@@ -7,6 +7,10 @@ const fmt = (value, digits = 1) => value === null || value === undefined ? 'Sem 
 const periodLabel = (range) => `${range.from.toLocaleDateString('pt-BR')} – ${range.to.toLocaleDateString('pt-BR')}`;
 const idOf = (value) => typeof value === 'string' ? value : value?.id;
 const displayName = (person) => [person?.firstName, person?.lastName].filter(Boolean).join(' ').trim() || person?.name;
+
+function MetricValue({ icon: Icon, value, unit }) {
+  return <span className="fuelmanager-kpi-value"><Icon className="fuelmanager-kpi-icon" size="large" /><span>{value} {unit}</span></span>;
+}
 
 function createGroupItems(groups) {
   const byId = new Map(groups.map((group) => [group.id, group]));
@@ -185,12 +189,12 @@ export function App({ api: initialApi, state: initialState, register }) {
     {data && <>
       <p className="fuelmanager-coverage" role="status">Cobertura de consumo: <strong>{coverageText}</strong>. As viagens sem conciliação não entram nos indicadores de eficiência.</p>
       <SummaryTileBar className="fuelmanager-kpis" aria-label="Indicadores de consumo e energia">
-        <SummaryTile title="Distância conciliada" isLoading={loading}>{fmt(distanceKm, 1)} km</SummaryTile>
-        <SummaryTile title="Combustível estimado" isLoading={loading}>{fmt(fuelLiters, 1)} L</SummaryTile>
-        <SummaryTile title="Eficiência estimada" isLoading={loading}>{fmt(kmPerLiter, 2)} km/L</SummaryTile>
-        <SummaryTile title="Consumo específico estimado" isLoading={loading}>{fmt(litersPer100Km, 2)} L/100 km</SummaryTile>
-        <SummaryTile title="Combustível em marcha lenta" isLoading={loading}>{fmt(measuredTotal('idlingLiters'), 1)} L</SummaryTile>
-        <SummaryTile title="Energia usada em condução" isLoading={loading}>{fmt(measuredTotal('energyKwh'), 1)} kWh</SummaryTile>
+        <SummaryTile title="Distância conciliada" isLoading={loading}><MetricValue icon={IconRoute} value={fmt(distanceKm, 1)} unit="km" /></SummaryTile>
+        <SummaryTile title="Combustível estimado" isLoading={loading}><MetricValue icon={IconFuelGas} value={fmt(fuelLiters, 1)} unit="L" /></SummaryTile>
+        <SummaryTile title="Eficiência estimada" isLoading={loading}><MetricValue icon={IconGraphChart} value={fmt(kmPerLiter, 2)} unit="km/L" /></SummaryTile>
+        <SummaryTile title="Consumo específico estimado" isLoading={loading}><MetricValue icon={IconRuler} value={fmt(litersPer100Km, 2)} unit="L/100 km" /></SummaryTile>
+        <SummaryTile title="Combustível em marcha lenta" isLoading={loading}><MetricValue icon={IconEngine} value={fmt(measuredTotal('idlingLiters'), 1)} unit="L" /></SummaryTile>
+        <SummaryTile title="Energia usada em condução" isLoading={loading}><MetricValue icon={IconBatteryFull} value={fmt(measuredTotal('energyKwh'), 1)} unit="kWh" /></SummaryTile>
       </SummaryTileBar>
       <Card className="fuelmanager-quality" title="Qualidade dos dados" size="M" fullWidth autoHeight scrollableContent={false}><Card.Content>{coverageText}. Litros estimados pela variação do nível percentual e pela capacidade do tanque informada para cada modelo; nível estável ou leitura distante da viagem não é tratado como consumo zero. Energia em recargas não é inferida do consumo em condução. A equivalência km/L-e permanece indisponível enquanto o fator de conversão da fonte não for confirmado.</Card.Content></Card>
       <section className="fuelmanager-table-section" aria-labelledby="fuelmanager-trips-title"><div className="fuelmanager-section-heading"><h2 id="fuelmanager-trips-title">Desempenho por viagem</h2><span>{filtered.length} {filtered.length === 1 ? 'viagem' : 'viagens'}</span></div><Table isLoading={loading} columns={columns.map(({ id, title, render }) => ({ id, title, columnComponent: { render: (entity) => render(entity) } }))} entities={filtered.map((row) => ({ id: row.id, ...row }))}>{filtered.length === 0 && !loading && <Table.Empty description="Nenhuma viagem real encontrada para os filtros e o período selecionados." />}</Table></section>
